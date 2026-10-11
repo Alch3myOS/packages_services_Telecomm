@@ -37,7 +37,6 @@ import android.media.RingtoneVibrationUtils;
 import android.media.VolumeShaper;
 import android.media.audio.Flags;
 import android.net.Uri;
-import android.hardware.camera2.CameraManager;
 import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
@@ -556,10 +555,6 @@ public class Ringer {
                     mSystemSettingsUtil.isRingVibrationEnabled(userContext),
                     mAudioManager.getRingerMode(), isVibratorEnabled);
 
-            if (shouldFlashOnCall(mRingerAttributes.isRingerAudible(), isVibratorEnabled)) {
-                getTorchHandler().post(new TorchToggler());
-            }
-
             if (mRingerAttributes.isRingerAudible()) {
                 mRingingCall = foregroundCall;
                 if (mRingerAttributes.getRingtoneType() == Call.RINGTONE_SOURCE_LOCAL) {
@@ -836,11 +831,6 @@ public class Ringer {
         }
 
         synchronized (mLock) {
-            mIsFlashing = false;
-            if (mTorchHandler != null) {
-                mTorchHandler.removeCallbacksAndMessages(null);
-            }
-
             if (mRingerAttributes != null
                     && mRingerAttributes.getRingtoneType() == Call.RINGTONE_SOURCE_LOCAL) {
                 if (mRingingCall != null) {
@@ -1208,42 +1198,6 @@ public class Ringer {
         } else {
             mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(PULSE_PATTERN,
                     PULSE_AMPLITUDE, REPEAT_VIBRATION_AT);
-        }
-    }
-
-    /**
-     * Flashlight on call (System flashlight_on_call): 0 off, 1 when the ringer is audible,
-     * 2 when it is not, 3 when there is no sound or vibration, 4 always. Follows Do Not Disturb
-     * unless flashlight_on_call_ignore_dnd is set.
-     */
-    private boolean shouldFlashOnCall(boolean ringerAudible, boolean vibratorEnabled) {
-        final ContentResolver cr = mContext.getContentResolver();
-        final int mode = Settings.System.getIntForUser(cr, "flashlight_on_call", 0,
-                UserHandle.USER_CURRENT);
-        boolean flash;
-        switch (mode) {
-            case 1: flash = ringerAudible; break;
-            case 2: flash = !ringerAudible; break;
-            case 3: flash = !vibratorEnabled && !ringerAudible; break;
-            case 4: flash = true; break;
-            default: flash = false; break;
-        }
-        if (flash && Settings.System.getIntForUser(cr, "flashlight_on_call_ignore_dnd", 0,
-                UserHandle.USER_CURRENT) != 1) {
-            flash = Settings.Global.getInt(cr, Settings.Global.ZEN_MODE,
-                    Settings.Global.ZEN_MODE_OFF) == Settings.Global.ZEN_MODE_OFF;
-        }
-        return flash;
-    }
-
-    private Handler getTorchHandler() {
-        synchronized (mLock) {
-            if (mTorchHandler == null) {
-                HandlerThread handlerThread = new HandlerThread("TorchHandler");
-                handlerThread.start();
-                mTorchHandler = new Handler(handlerThread.getLooper());
-            }
-            return mTorchHandler;
         }
     }
 
