@@ -297,7 +297,7 @@ public class Ringer {
     private CompletableFuture<Void> mBlockOnRingingFuture = null;
 
     private Handler mTorchHandler;
-    private boolean mIsFlashing;
+    private volatile boolean mIsFlashing;
 
     private InCallTonePlayer mCallWaitingPlayer;
     private RingtoneFactory mRingtoneFactory;
@@ -831,6 +831,10 @@ public class Ringer {
         }
 
         synchronized (mLock) {
+            mIsFlashing = false;
+            if (mTorchHandler != null) {
+                mTorchHandler.removeCallbacksAndMessages(null);
+            }
             if (mRingerAttributes != null
                     && mRingerAttributes.getRingtoneType() == Call.RINGTONE_SOURCE_LOCAL) {
                 if (mRingingCall != null) {
@@ -838,8 +842,6 @@ public class Ringer {
                     mRingingCall = null;
                 }
                 mRingtonePlayer.stop();
-                mIsFlashing = false;
-                getTorchHandler().removeCallbacksAndMessages(null);
             }
             if (foregroundCall != null && mCrsAudioController != null) {
                 mCrsAudioController.resetCrsAudioVolume(foregroundCall, mRingerAttributes);
@@ -1169,26 +1171,40 @@ public class Ringer {
                     String customVibValue = Settings.System.getString(
                             mContext.getContentResolver(),
                             CUSTOM_RINGTONE_VIBRATION_PATTERN);
-                    String[] customVib = new String[3];
-                    if (customVibValue != null && !customVibValue.equals("")) {
-                        customVib = customVibValue.split(",", 3);
+                    long[] parsedCustom = null;
+                    if (customVibValue != null && !customVibValue.isEmpty()) {
+                        String[] customVib = customVibValue.split(",", -1);
+                        if (customVib.length == 3) {
+                            try {
+                                long v0 = Long.parseLong(customVib[0].trim());
+                                long v1 = Long.parseLong(customVib[1].trim());
+                                long v2 = Long.parseLong(customVib[2].trim());
+                                if (v0 >= 0 && v1 >= 0 && v2 >= 0) {
+                                    parsedCustom = new long[] {v0, v1, v2};
+                                }
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    } else {
+                        parsedCustom = new long[] {0, 800, 800};
                     }
-                    else { // If no value - use default
-                        customVib[0] = "0";
-                        customVib[1] = "800";
-                        customVib[2] = "800";
+                    if (parsedCustom != null) {
+                        long[] vibPattern = {
+                            0, // No delay before starting
+                            parsedCustom[0], // How long to vibrate
+                            400, // Delay
+                            parsedCustom[1], // How long to vibrate
+                            400, // Delay
+                            parsedCustom[2], // How long to vibrate
+                            400, // How long to wait before vibrating again
+                        };
+                        mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(vibPattern,
+                                SEVEN_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
+                    } else {
+                        mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(
+                                SIMPLE_VIBRATION_PATTERN,
+                                FIVE_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
                     }
-                    long[] vibPattern = {
-                        0, // No delay before starting
-                        Long.parseLong(customVib[0]), // How long to vibrate
-                        400, // Delay
-                        Long.parseLong(customVib[1]), // How long to vibrate
-                        400, // Delay
-                        Long.parseLong(customVib[2]), // How long to vibrate
-                        400, // How long to wait before vibrating again
-                    };
-                    mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(vibPattern,
-                            SEVEN_ELEMENTS_VIBRATION_AMPLITUDE, REPEAT_SIMPLE_VIBRATION_AT);
                     break;
                 default:
                     mDefaultVibrationEffect = mVibrationEffectProxy.createWaveform(SIMPLE_VIBRATION_PATTERN,
@@ -1209,25 +1225,42 @@ public class Ringer {
         public TorchToggler() {
             cameraManager = (CameraManager) mContext.getSystemService(Context.CAMERA_SERVICE);
             hasFlash = mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH);
-            duration = 500 / Settings.System.getInt(mContext.getContentResolver(),
-                    FLASHLIGHT_ON_CALL_RATE, 1);
+            int rate = Math.max(1, Settings.System.getInt(mContext.getContentResolver(),
+                    FLASHLIGHT_ON_CALL_RATE, 1));
+            duration = 500 / rate;
         }
 
         @Override
         public void run() {
-            if (hasFlash) {
-                mIsFlashing = true;
-                try {
-                    String cameraId = cameraManager.getCameraIdList()[0];
-                    while (mIsFlashing) {
-                        cameraManager.setTorchMode(cameraId, true);
-                        Thread.sleep(duration);
-
-                        cameraManager.setTorchMode(cameraId, false);
-                        Thread.sleep(duration);
+            if (!hasFlash || cameraManager == null) {
+                return;
+            }
+            mIsFlashing = true;
+            String cameraId = null;
+            try {
+                String[] cameraIds = cameraManager.getCameraIdList();
+                if (cameraIds == null || cameraIds.length == 0) {
+                    return;
+                }
+                cameraId = cameraIds[0];
+                while (mIsFlashing) {
+                    cameraManager.setTorchMode(cameraId, true);
+                    Thread.sleep(duration);
+                    if (!mIsFlashing) {
+                        break;
                     }
-                } catch (Exception e) {
-                    e.printStackTrace();
+                    cameraManager.setTorchMode(cameraId, false);
+                    Thread.sleep(duration);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Error toggling flashlight on call", e);
+            } finally {
+                mIsFlashing = false;
+                if (cameraId != null) {
+                    try {
+                        cameraManager.setTorchMode(cameraId, false);
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         }
